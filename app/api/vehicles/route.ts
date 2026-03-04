@@ -1,8 +1,5 @@
 import type { NextRequest } from 'next/server';
-import type { IStationLib } from '../../../src/types/lib';
-
-// Import the Station singleton from the lib
-const station: IStationLib = require('../../../src/lib/Station');
+import station from '../../../src/lib/Station';
 
 /**
  * GET handler for retrieving all vehicles with time estimates

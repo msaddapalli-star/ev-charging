@@ -1,3 +1,5 @@
+import updateEmitter from '../lib/Events';
+
 // Type definitions for the Station model
 
 export type VehiclePriority = 'emergency' | 'vip' | 'normal';
@@ -49,13 +51,13 @@ export interface VehicleInput {
 }
 
 class Station {
-  private totalPowerKw: number = 0;
-  private plugCount: number = 0;
-  private plugMaxPowerKw: number = 0;
-  private activePlugs: ActivePlug[] = [];
-  private queue: QueueItem[] = [];
-  private vehicles: Record<string, Vehicle> = {};
-  private isInitialized: boolean = false;
+  public totalPowerKw: number = 0;
+  public plugCount: number = 0;
+  public plugMaxPowerKw: number = 0;
+  public activePlugs: ActivePlug[] = [];
+  public queue: QueueItem[] = [];
+  public vehicles: Record<string, Vehicle> = {};
+  public isInitialized: boolean = false;
 
   init(config: StationConfig): void {
     this.totalPowerKw = config.totalPowerKw;
@@ -65,6 +67,7 @@ class Station {
     this.queue = [];
     this.vehicles = {};
     this.isInitialized = true;
+    updateEmitter.emitUpdate();
   }
 
   getStatus(): StationStatus {
@@ -96,6 +99,7 @@ class Station {
       timestamp: Date.now()
     });
     this.sortQueue();
+    updateEmitter.emitUpdate();
   }
 
   private sortQueue(): void {
@@ -120,6 +124,7 @@ class Station {
       }
       // Remove from queue
       this.queue = this.queue.filter(q => q.vehicleId !== vehicleId);
+      updateEmitter.emitUpdate();
       return true;
     }
     return false;
@@ -131,6 +136,7 @@ class Station {
       this.vehicles[vehicleId].status = 'completed';
       this.vehicles[vehicleId].allocatedKw = 0;
     }
+    updateEmitter.emitUpdate();
   }
 
   getChargingVehicles(): Vehicle[] {
@@ -140,8 +146,91 @@ class Station {
   getAllVehicles(): Vehicle[] {
     return Object.values(this.vehicles);
   }
+
+  // Calculate time remaining for a charging vehicle (in seconds)
+  getTimeRemaining(vehicle: Vehicle): number | null {
+    if (vehicle.status !== 'charging' || vehicle.allocatedKw <= 0) {
+      return null;
+    }
+    const remainingKwh = vehicle.requestedKwh - vehicle.chargedKwh;
+    if (remainingKwh <= 0) return 0;
+    // Time = Energy / Power (in hours), convert to seconds
+    return (remainingKwh / vehicle.allocatedKw) * 3600;
+  }
+
+  // Calculate estimated wait time for a queued vehicle (in seconds)
+  getQueueWaitTime(vehicleId: string): number | null {
+    const queueIndex = this.queue.findIndex(q => q.vehicleId === vehicleId);
+    if (queueIndex === -1) return null;
+
+    // Count how many vehicles are ahead in queue
+    const vehiclesAhead = queueIndex;
+    
+    // Get all charging vehicles with their remaining time
+    const chargingVehicles = this.getChargingVehicles()
+      .map(v => ({
+        vehicleId: v.id,
+        timeRemaining: this.getTimeRemaining(v)
+      }))
+      .filter((v): v is { vehicleId: string; timeRemaining: number } => v.timeRemaining !== null)
+      .sort((a, b) => a.timeRemaining - b.timeRemaining);
+
+    // Available plugs now
+    const availablePlugsNow = this.plugCount - this.activePlugs.length;
+    
+    // If there's an available plug, wait time is minimal
+    if (availablePlugsNow > 0 && vehiclesAhead === 0) {
+      return 0;
+    }
+
+    // Calculate how many need to finish before this vehicle gets a plug
+    const plugsNeeded = vehiclesAhead + 1 - availablePlugsNow;
+    
+    if (plugsNeeded <= 0) {
+      return 0;
+    }
+
+    // Sum up the time for the first 'plugsNeeded' vehicles to finish
+    let totalWaitTime = 0;
+    let plugsFreed = 0;
+    
+    for (const cv of chargingVehicles) {
+      if (plugsFreed >= plugsNeeded) break;
+      totalWaitTime = cv.timeRemaining; 
+      plugsFreed++;
+    }
+
+    // If we still need more plugs, add estimated time based on average charging
+    if (plugsFreed < plugsNeeded && chargingVehicles.length > 0) {
+      const avgChargingTime = chargingVehicles.reduce((sum, v) => sum + v.timeRemaining, 0) / chargingVehicles.length;
+      const remainingPlugsNeeded = plugsNeeded - plugsFreed;
+      totalWaitTime += avgChargingTime * remainingPlugsNeeded;
+    }
+
+    return Math.max(0, Math.round(totalWaitTime));
+  }
+
+  // Get enhanced vehicle data with time estimates
+  getVehiclesWithTimeEstimates() {
+    return this.getAllVehicles().map(vehicle => {
+      const enhanced: Vehicle & { timeRemainingSeconds?: number | null; waitTimeSeconds?: number | null } = { ...vehicle };
+      
+      if (vehicle.status === 'charging') {
+        enhanced.timeRemainingSeconds = this.getTimeRemaining(vehicle);
+      } else if (vehicle.status === 'pending') {
+        enhanced.waitTimeSeconds = this.getQueueWaitTime(vehicle.id);
+      }
+      
+      return enhanced;
+    });
+  }
 }
 
-// Export singleton instance
-const stationInstance = new Station();
+// Use a global singleton to persist across hot reloads in Next.js dev mode
+const globalStation = globalThis as unknown as { __stationInstance: Station };
+if (!globalStation.__stationInstance) {
+  globalStation.__stationInstance = new Station();
+}
+const stationInstance = globalStation.__stationInstance;
+
 export default stationInstance;

@@ -1,10 +1,7 @@
 import type { NextRequest } from 'next/server';
-import type { IStationLib, ILoadBalancer } from '../../../../src/types/lib';
+import station from '../../../../src/lib/Station';
+import loadBalancer from '../../../../src/lib/LoadBalancer';
 import type { VehiclePriority, Vehicle } from '../../../../src/models/Station';
-
-// Import the Station and LoadBalancer singletons from the lib
-const station: IStationLib = require('../../../../src/lib/Station');
-const loadBalancer: ILoadBalancer = require('../../../../src/lib/LoadBalancer');
 
 /**
  * Request body for connecting a vehicle
